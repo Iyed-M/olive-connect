@@ -39,8 +39,8 @@ services:
       TLS_DOMAIN: ${TLS_DOMAIN:-localhost}
       INTRANET_ALLOWED_IP: ${INTRANET_ALLOWED_IP:-192.0.2.1/32}
     ports:
-      - "${HTTP_PORT:-80}:80"
-      - "${HTTPS_PORT:-443}:443"
+      - "${WEB_BIND_IP:+${WEB_BIND_IP}:}${HTTP_PORT:-80}:80"
+      - "${WEB_BIND_IP:+${WEB_BIND_IP}:}${HTTPS_PORT:-443}:443"
     volumes:
       - ${LETSENCRYPT_DIR:-./letsencrypt}:/etc/letsencrypt:ro
       - nginx-tls:/etc/nginx/tls

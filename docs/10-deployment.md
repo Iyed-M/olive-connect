@@ -1,6 +1,6 @@
 # 10 — Deployment, Backups & Monitoring (subject §V)
 
-Target: a Linux VPS (Ubuntu Server 24.04 LTS, 2 vCPU / 4 GB RAM / 40 GB SSD is enough) running **Docker Compose**, reachable at `https://<domain>` (or `http://<IP>` for the demo, as the subject allows).
+The VPS target runs **Docker Compose** on Ubuntu Server 24.04 LTS (2 vCPU, 4 GB RAM, 40 GB SSD) at `https://<domain>`. The web-server assignment uses the same stack on a laptop at `https://localhost`.
 
 **Repository status.** M13 production configuration is implemented and validated locally. A real VPS run still needs the operator-provided domain, SSH secrets, notification destination and restore/load-test evidence.
 
@@ -25,7 +25,7 @@ flowchart TB
     end
     subgraph HOST["Host: developer machine or VPS Ubuntu 24.04 (ufw 22, 80, 443)"]
         subgraph FrontNet["Docker network 'front'"]
-            WEB["web<br/>nginx:1.27-alpine<br/>:80 + :443 published<br/>TLS, rate limits, SPA, /api/ proxy"]
+            WEB["web<br/>nginx:1.27.3-alpine<br/>:80 + :443 published<br/>TLS, HTTP/2, gzip, caches, rate limits"]
             NGX2["/grafana and /intranet<br/>IP allow-list"]
         end
         subgraph BackNet["Docker network 'back' (internal: true)"]
@@ -46,7 +46,7 @@ flowchart TB
     end
     OFF[("Optional off-site storage<br/>rclone encrypted remote")]
 
-    BR -- HTTP 80 / HTTPS 443 --> WEB
+    BR -- HTTP 80 or HTTPS 443 --> WEB
     DEV --> HOST
     GH --> HOST
     WEB --> API
@@ -276,30 +276,42 @@ server {
 }
 ```
 
-### 4.2 Current M13 hardening: TLS, rate limiting, caches
+### 4.2 Current Nginx security and performance policy
 
 ```nginx
 # Policy excerpt from frontend/nginx.conf (the deploy image renders it at startup)
 limit_req_zone $binary_remote_addr zone=api:10m rate=20r/s;
 limit_req_zone $binary_remote_addr zone=login:10m rate=5r/m;
 proxy_cache_path /var/cache/nginx/map levels=1:2 keys_zone=mapcache:10m max_size=200m inactive=10m;
+map $http_authorization $map_has_authorization {
+  "" 0;
+  default 1;
+}
 
 server {
   listen 80;
-  listen 443 ssl http2;
-  server_name oliveconnect.example.tn;
-  ssl_certificate     /etc/letsencrypt/live/oliveconnect.example.tn/fullchain.pem;
-  ssl_certificate_key /etc/letsencrypt/live/oliveconnect.example.tn/privkey.pem;
+  listen 443 ssl;
+  http2 on;
+  server_name _;
+  access_log /var/log/nginx/access.log oliveconnect_json;
+  server_tokens off;
+  limit_req_status 429;
+  error_page 429 = @rate_limited;
+  ssl_certificate     /etc/nginx/tls/fullchain.pem;
+  ssl_certificate_key /etc/nginx/tls/privkey.pem;
+  ssl_protocols TLSv1.2 TLSv1.3;
   if ($scheme = http) { return 301 https://$host$request_uri; }
   add_header Strict-Transport-Security "max-age=31536000" always;
   add_header X-Content-Type-Options nosniff always;
   add_header Referrer-Policy strict-origin-when-cross-origin always;
 
-  gzip on; gzip_types application/json application/javascript text/css image/svg+xml;
+  gzip on;
+  gzip_vary on;
+  gzip_types text/css application/javascript application/json image/svg+xml;
   client_max_body_size 21m;   # import upload, the API accepts 20 MB
 
   root /usr/share/nginx/html;
-  location /assets/ { expires 1y; add_header Cache-Control "public, immutable"; }
+  location /assets/ { add_header Cache-Control "public, max-age=31536000, immutable"; }
   location / { try_files $uri /index.html; add_header Cache-Control "no-cache"; }
 
   location /api/ {
@@ -317,26 +329,24 @@ server {
     proxy_set_header Connection "";
     proxy_http_version 1.1;
   }
-  location /api/map/public {                  # micro-cache public map (anonymous)
+  location = /api/map/public {                # micro-cache public map (anonymous)
     limit_req zone=api burst=40 nodelay;
-    proxy_cache mapcache; proxy_cache_valid 200 30s;
+    proxy_cache mapcache; proxy_cache_valid 200 60s;
     proxy_cache_key $request_uri;
-    proxy_cache_bypass $http_authorization; proxy_no_cache $http_authorization;
+    proxy_cache_bypass $map_has_authorization; proxy_no_cache $map_has_authorization;
     add_header X-Cache-Status $upstream_cache_status;
     proxy_pass http://api:8080;
   }
-  location = /intranet { allow 10.0.0.0/8; allow <coop-public-ip>; deny all; return 301 /intranet/; }
-  location /intranet/ { allow 10.0.0.0/8; allow <coop-public-ip>; deny all; try_files $uri /index.html; }
-  location = /grafana { allow <admin-ips>; deny all; return 301 /grafana/; }
-  location /grafana/  { allow <admin-ips>; deny all; proxy_pass http://grafana:3000/; }
 }
 ```
 
-The checked-in `frontend/nginx.conf` also forwards `X-Request-ID`, bypasses the map cache for authenticated requests, disables buffering for SSE, emits JSON access logs, and keeps the `/intranet/` and `/grafana/` allowlists. `deploy/nginx/entrypoint.sh` copies a mounted Let's Encrypt certificate when available, otherwise creates a local self-signed certificate, substitutes `INTRANET_ALLOWED_IP`, and only enables the HTTP→HTTPS redirect when `FORCE_HTTPS=true`. The Actuator (same port 8080 as the API) is never proxied: Nginx only forwards `/api/`. Prometheus and the Docker healthcheck reach it directly on the `back`/`monitoring` networks.
+Nginx emits `429 RATE_LIMITED` with a JSON problem response when the per-IP API or login limiter rejects a request. The JSON access log records `limit_req_status` as `REJECTED`. The proxy passes through Spring's account-level `429 TOO_MANY_ATTEMPTS`. Version masking removes the version from the response header and native error pages. The proxy forwards `X-Request-ID` and retains the `/intranet/` and `/grafana/` allowlists.
+
+`deploy/nginx/entrypoint.sh` copies a mounted Let's Encrypt certificate when available or generates a local self-signed certificate. It substitutes `INTRANET_ALLOWED_IP` and enables the HTTP-to-HTTPS redirect when `FORCE_HTTPS=true`. The [local hosting runbook](../deploy/README.md#local-hosting-demo) also sets `WEB_BIND_IP=127.0.0.1` so the published ports only listen on loopback. The API's Actuator endpoints remain internal to the Docker healthcheck and Prometheus.
 
 The **cache layers** asked for in §V are, from the outside in:
 1. Browser cache for hashed static assets (1 year).
-2. Nginx micro-cache for the anonymous map (30 s).
+2. Nginx micro-cache for anonymous map requests (60 s), keyed by URI and query. Requests carrying an Authorization header bypass cache reads and writes.
 3. Redis application cache (KPIs, map tiles, reference data).
 4. MongoDB WiredTiger cache.
 

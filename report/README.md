@@ -36,3 +36,22 @@ the render environment.
 - `defence/` — demo script, track sheets and oral-exam questions;
 - `evidence/` — generated artifacts, never committed;
 - `diagrams/` — generated SVG/PNG renders, never committed.
+
+## Hosting assignment
+
+The [local hosting runbook](../deploy/README.md#local-hosting-demo) starts the
+stack used in the standalone web-server report. Collect evidence after building
+the stack from the commit whose Nginx configuration you want to cite:
+
+```sh
+set -o pipefail
+mkdir -p report/evidence/hosting
+HOSTING_ENV_FILE="$PWD/deploy/hosting.env.local" deploy/tests/validate-hosting.sh 2>&1 \
+  | tee report/evidence/hosting/validation.log
+report/build-hosting.sh
+```
+
+The build renders a screenshot of the successful validation transcript and
+creates `report/evidence/hosting/OliveConnect-hosting.pdf` with Chrome or
+Chromium. Set `CHROME_PATH` to select an executable. The tested commit needs to
+be available in the public repository for the PDF's commit-specific link to work.

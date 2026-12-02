@@ -45,7 +45,7 @@ The subject states that **consistency between the class model, the NoSQL schema,
 | Requirement | Use case / SD | Endpoints | Tests |
 |---|---|---|---|
 | (M0, no FR) | System status / walking skeleton | `GET /system/status` | T-SYS-1 |
-| FR-6.2 (M1a) | Log in / SD-1 | `POST /auth/login`, `/auth/refresh`, `/auth/logout`, `GET /me`, `PATCH /me` (onboarding) | T-AUTH-1, T-AUTH-3..5, T-AUTH-7, T-AUTH-9..11, T-AUTH-14, T-SEC-5 |
+| FR-6.2 (M1a) | Log in / SD-1 | `POST /auth/login`, `/auth/refresh`, `/auth/logout`, `GET /me`, `PATCH /me` (onboarding) | T-AUTH-1..5, T-AUTH-7, T-AUTH-9..11, T-AUTH-14, T-SEC-5, T-HOST-1 |
 | FR-6.2 (M1b) | Admin manages Users / SD-10 | `GET /users`, `POST /users`, `GET` and `PUT /users/{id}`, `POST /users/{id}/enable`, `/disable` | T-USR-1..4, T-SEC-4, T-AUTH-6 |
 | FR-1.1 | Manage orchards | `/orchards` | T-SEC-1, T-ORCH-1..6 |
 | FR-1.2 | Declare harvest request / SD-2 | `POST /harvest-requests` | T-HR-1..3 |

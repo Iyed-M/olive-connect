@@ -14,7 +14,7 @@ Base URL: `/api`. Format: JSON, dates in ISO-8601 UTC, GeoJSON for positions. AP
 | Status codes | 200 OK, 201 Created (+ `Location`), 204 No Content, 400 validation, 401 unauthenticated, 403 wrong role, **404 for another user's resource** (no information leak), 409 conflict/state, 422 business rule, 429 rate limit |
 | IDs | ObjectId hex strings |
 
-**Error codes** (`code` property of the ProblemDetail, produced by `GlobalExceptionHandler` and, for 401/403 raised by the security filters, by `ProblemSecurityHandler`). The frontend switches on `code`, never on the message.
+**Error codes** use the `code` property of the problem response. The application uses `GlobalExceptionHandler` and `ProblemSecurityHandler`. Nginx produces `RATE_LIMITED` at the proxy.
 
 | Code | Status | When | Since |
 |---|---|---|---|
@@ -32,6 +32,7 @@ Base URL: `/api`. Format: JSON, dates in ISO-8601 UTC, GeoJSON for positions. AP
 | `WRONG_PASSWORD` | 422 | `PATCH /me/password` with a wrong `currentPassword` | M9 |
 | `SELF_LOCKOUT` | 422 | an Admin disables themselves or removes their own ADMIN role | M1b |
 | `TOO_MANY_ATTEMPTS` | 429 | 5 failed logins in 15 min, with `Retry-After` | M1a |
+| `RATE_LIMITED` | 429 | Nginx rejects a request that exceeds its per-IP API or login limit | Hosting assignment |
 | `STALE_VERSION` | 409 | optimistic locking conflict (stale `version`) | M1b |
 | `ACTIVE_REQUEST_EXISTS` | 409 | an orchard already has an active harvest request | M3 |
 | `ACTIVE_ALERT_EXISTS` | 409 | an orchard already has an open field alert of the same type | M8 |
@@ -67,7 +68,7 @@ Roles: **PUB** public, **F** farmer, **CM** collection manager, **TL** team lead
 ### Auth & accounts
 | Method | Path | Roles | Description | FR |
 |---|---|---|---|---|
-| POST | `/auth/login` | PUB | body `{email, password}` → `200 {accessToken, expiresIn, user}` + `refresh_token` cookie, 400 `VALIDATION_FAILED`, 401 `INVALID_CREDENTIALS`, 429 `TOO_MANY_ATTEMPTS` (`Retry-After` header and `retryAfterSeconds`) | — |
+| POST | `/auth/login` | PUB | body `{email, password}` → `200 {accessToken, expiresIn, user}` + `refresh_token` cookie, 400 `VALIDATION_FAILED`, 401 `INVALID_CREDENTIALS`, 429 `TOO_MANY_ATTEMPTS` (`Retry-After` header and `retryAfterSeconds`) or `RATE_LIMITED` from Nginx | — |
 | POST | `/auth/refresh` | PUB (cookie) | rotate the refresh token → `200` same body as login + new cookie; 401 `UNAUTHENTICATED` (cookie missing) or `SESSION_EXPIRED` (cookie unknown or already used, User disabled → all their sessions revoked); the cookie is cleared on 401 | — |
 | POST | `/auth/logout` | PUB (cookie) | revoke this session only (identified by the cookie, works with an expired access token), clear the cookie → `204`, idempotent | — |
 | GET | `/me` | any | `MeDto {id, email, firstName, lastName, roles, onboardingDone, mustChangePassword, assignedMillId}`, 401 `UNAUTHENTICATED` without a valid token | — |
@@ -97,7 +98,7 @@ Users are never deleted: disabling replaces deletion, so there is no `DELETE /us
 | GET | `/orchards/{id}/maturity` | — | **Future work:** maturity time series endpoint; no controller is shipped yet | FR-4.3 |
 | GET | `/orchards/nearest` | F | own orchard nearest to GPS position, query `lng`, `lat` (alert form) | FR-2.1 |
 | GET | `/varieties` | PUB | reference list | — |
-| GET | `/map/public` | PUB | GeoJSON FeatureCollection **without personal data**, query `bbox=w,s,e,n` (required), `zoom` (0-22, default 15, below 13 orchards are grouped into grid clusters `{cluster: true, count}`), `variety`, `status`, `delegation` (a Delegation code, FR-4.2 zone), `maturityMin`, `maturityMax`; features carry only `id`, `varietyCode`, `harvestStatus`, `maturityIndex`; 400 `VALIDATION_FAILED` on a bad `bbox` (including one wider or taller than 4 degrees), `zoom`, `status` or `delegation`; cached 60 s in Redis; response header `Cache-Control: public, max-age=60` (Nginx micro-cache 30 s) | FR-4.1, 4.2, 4.4 |
+| GET | `/map/public` | PUB | GeoJSON FeatureCollection **without personal data**, query `bbox=w,s,e,n` (required), `zoom` (0-22, default 15, below 13 orchards are grouped into grid clusters `{cluster: true, count}`), `variety`, `status`, `delegation` (a Delegation code, FR-4.2 zone), `maturityMin`, `maturityMax`; features carry only `id`, `varietyCode`, `harvestStatus`, `maturityIndex`; 400 `VALIDATION_FAILED` on a bad `bbox` (including one wider or taller than 4 degrees), `zoom`, `status` or `delegation`; cached 60 s in Redis; response header `Cache-Control: public, max-age=60` (Nginx micro-cache 60 s) | FR-4.1, 4.2, 4.4 |
 | GET | `/map/private` | — | **Future work:** enriched authenticated layers; the shipped map endpoint is `/map/public` | FR-4.3 |
 
 `POST` and `PUT /orchards` accept `{name, delegation, location: {type: "Point", coordinates: [lng, lat]}, plots}`.
@@ -353,7 +354,7 @@ flowchart LR
 - **Frontend (silent refresh)**: refresh on app boot and after any 401 (one refresh at a time, then the call is retried once). If the refresh gets 401 `SESSION_EXPIRED` (cookie present but refused, on boot or after an API 401), it is retried once after about 1 s because another tab may have just rotated the shared cookie.
 - Passwords hashed with **BCrypt** (strength 12). Password policy: 8 to 72 characters (on create and on reset). An account created by approving a registration has `mustChangePassword=true` (also in `MeDto` and the login response `user`); `PATCH /me/password` clears it. The API does not block other calls meanwhile, the frontend forces the change screen.
 - JWT claims: `sub` = userId, `roles` (mapped to `ROLE_*` authorities), `millId` (for mill managers, from M7), `exp`. The secret comes from the `JWT_SECRET` environment variable (at least 32 characters, the API refuses to start otherwise) and is never committed. The seeded Admin comes from `ADMIN_EMAIL` and `ADMIN_PASSWORD`.
-- **Login rate limiting** through Redis, key `ratelimit:login:{email}:{ip}`: every failed login (unknown email, wrong password, disabled User) adds 1; the 15 min window starts at the first failure. With 5 failures, every attempt gets 429 `TOO_MANY_ATTEMPTS` with `Retry-After` and `retryAfterSeconds`, even with the right password. A success clears the counter. The client IP comes from Nginx's `X-Forwarded-For` (`server.forward-headers-strategy: native`).
+- **Login rate limiting** through Redis, key `ratelimit:login:{email}:{ip}`: every failed login (unknown email, wrong password, disabled User) adds 1; the 15 min window starts at the first failure. With 5 failures, every attempt gets 429 `TOO_MANY_ATTEMPTS` with `Retry-After` and `retryAfterSeconds`, even with the right password. A success clears the counter. The client IP comes from Nginx's `X-Forwarded-For` (`server.forward-headers-strategy: native`). Nginx also applies independent per-IP API and login limits and returns 429 `RATE_LIMITED` on rejection. See [deployment policy](10-deployment.md#42-current-nginx-security-and-performance-policy).
 - **SSE authentication**: `EventSource` cannot send headers, so the client first calls `POST /api/events/ticket`. That returns a one-time ticket stored in Redis for 30 s, which is then passed as `?ticket=`.
   `GET /api/events` is deliberately permit-all at the bearer-token filter because the controller authenticates it by atomically consuming the ticket with Redis `GETDEL`; reusing or omitting the ticket returns 401 `UNAUTHENTICATED`. `notification` and `alert` event names carry the persisted `NotificationDto` payload.
 

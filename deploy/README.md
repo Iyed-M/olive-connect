@@ -10,6 +10,30 @@ the internal `back` network. The Nginx container exposes ports 80 and 443;
 local runs create a temporary self-signed certificate, while a VPS run copies
 the certificate from the mounted Let's Encrypt directory.
 
+## Local hosting demo
+
+From the repository root, copy `deploy/.env.example` to
+`deploy/hosting.env.local` and replace the example secrets. Set
+`WEB_BIND_IP=127.0.0.1` and `FORCE_HTTPS=true` for this demo. Keep
+`TLS_DOMAIN=localhost`, `HTTP_PORT=80`, and `HTTPS_PORT=443`.
+
+```sh
+docker compose --env-file deploy/hosting.env.local -f deploy/docker-compose.yml -p oliveconnect-hosting up -d --build
+HOSTING_ENV_FILE="$PWD/deploy/hosting.env.local" deploy/tests/validate-hosting.sh
+```
+
+The separate Compose project has its own data volumes. When all services have
+started, open `https://localhost` or use the validation script above. The
+script reads only the public localhost certificate from Nginx and supplies it
+to curl with `--cacert`. A browser may show a certificate prompt because the
+generated certificate is self-signed. See the [hosting report build](../report/README.md#hosting-assignment) to capture evidence.
+
+For a live SSE check, the script creates a demo Collection manager, Farmer,
+orchard, and field alert in the isolated stack. Allow about 75 seconds after a
+rate-limit check before rerunning so the login burst can drain.
+
+Stop the demo with the same Compose options and `down` to retain its volumes.
+
 ## Monitoring
 
 Prometheus scrapes the API Actuator endpoint and the node, cAdvisor, MongoDB and

@@ -626,6 +626,7 @@ sequenceDiagram
     autonumber
     actor U as User
     participant FE as React app
+    participant NG as Nginx
     participant AC as AuthController
     participant AS as AuthService
     participant RL as LoginRateLimiter (Redis)
@@ -634,29 +635,38 @@ sequenceDiagram
     participant RT as RefreshTokenStore
 
     U->>FE: email + password
-    FE->>AC: POST /api/auth/login
-    AC->>AS: login(email, password, client IP)
-    AS->>RL: checkAllowed(email, ip)
-    alt 5 failures already in the 15 min window
-        RL-->>AS: blocked
-        AS-->>AC: TooManyAttemptsException
-        AC-->>FE: 429 TOO_MANY_ATTEMPTS + Retry-After
-    else allowed
-        AS->>UR: findByEmail(email)
-        alt unknown user or wrong password or disabled
-            AS->>RL: recordFailure (first one starts the 15 min window)
-            AS-->>AC: InvalidCredentialsException
-            AC-->>FE: 401 (generic message)
-        else valid
-            AS->>RL: reset(email, ip)
-            AS->>JS: accessToken(user) TTL 15 min
-            AS->>RT: create(userId) (TTL 7 days)
-            AS-->>AC: tokens + profile
-            AC-->>FE: 200 {accessToken} + HttpOnly cookie refresh
-            FE-->>U: redirect to role home (+ guided tour if first login)
+    FE->>NG: POST /api/auth/login
+    alt per-IP request limit exceeded
+        NG-->>FE: 429 RATE_LIMITED
+    else forwarded to Spring Boot
+        NG->>AC: POST /api/auth/login
+        AC->>AS: login(email, password, client IP)
+        AS->>RL: checkAllowed(email, ip)
+        alt 5 failures already in the 15 min window
+            RL-->>AS: blocked
+            AS-->>AC: TooManyAttemptsException
+            AC-->>NG: 429 TOO_MANY_ATTEMPTS + Retry-After
+            NG-->>FE: 429 TOO_MANY_ATTEMPTS + Retry-After
+        else allowed
+            AS->>UR: findByEmail(email)
+            alt unknown user or wrong password or disabled
+                AS->>RL: recordFailure (first one starts the 15 min window)
+                AS-->>AC: InvalidCredentialsException
+                AC-->>NG: 401 (generic message)
+                NG-->>FE: 401 (generic message)
+            else valid
+                AS->>RL: reset(email, ip)
+                AS->>JS: accessToken(user) TTL 15 min
+                AS->>RT: create(userId) (TTL 7 days)
+                AS-->>AC: tokens + profile
+                AC-->>NG: 200 {accessToken} + HttpOnly cookie refresh
+                NG-->>FE: 200 {accessToken} + HttpOnly cookie refresh
+                FE-->>U: redirect to role home (+ guided tour if first login)
+            end
         end
     end
 
+    Note over FE,AC: Subsequent messages show the application flow through Nginx
     Note over FE,AC: Refresh: on app boot and after any 401 (access token expired)
     FE->>AC: POST /api/auth/refresh (cookie)
     AC->>AS: refresh(refreshToken)
