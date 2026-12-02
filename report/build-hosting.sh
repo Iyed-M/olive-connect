@@ -21,9 +21,8 @@ fi
 
 scratch=$(mktemp -d "$evidence_dir/.build.XXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT
-mkdir "$scratch/tmp"
-export TMPDIR="$scratch/tmp"
-browser=("$chrome" --headless --no-sandbox --disable-dev-shm-usage --user-data-dir="$scratch/chrome")
+browser=("$chrome" --headless --no-sandbox --disable-dev-shm-usage --disable-crash-reporter
+    --no-first-run --user-data-dir="$scratch/chrome")
 python3 - "$transcript" "$scratch/transcript.html" <<'PY'
 from html import escape
 from pathlib import Path
@@ -40,11 +39,12 @@ PY
 sed -e "s/@REVISION@/$revision/g" -e "s/@SHORT_REVISION@/${revision:0:12}/g" \
     "$report_dir/hosting.html" > "$scratch/hosting.html"
 
-"${browser[@]}" --hide-scrollbars --window-size=1000,920 \
-    --screenshot="$scratch/validation.png" "file://$scratch/transcript.html" > "$scratch/chrome.log" 2>&1
-"${browser[@]}" --no-pdf-header-footer --print-to-pdf="$scratch/OliveConnect-hosting.pdf" \
-    "file://$scratch/hosting.html" >> "$scratch/chrome.log" 2>&1
-if [[ ! -s "$scratch/validation.png" || ! -s "$scratch/OliveConnect-hosting.pdf" ]]; then
+screenshot_height=$(( $(wc -l < "$transcript") * 20 + 80 ))
+if ! "${browser[@]}" --hide-scrollbars --window-size="1000,$screenshot_height" \
+    --screenshot="$scratch/validation.png" "file://$scratch/transcript.html" > "$scratch/chrome.log" 2>&1 ||
+    ! "${browser[@]}" --no-pdf-header-footer --print-to-pdf="$scratch/OliveConnect-hosting.pdf" \
+    "file://$scratch/hosting.html" >> "$scratch/chrome.log" 2>&1 ||
+    [[ ! -s "$scratch/validation.png" || ! -s "$scratch/OliveConnect-hosting.pdf" ]]; then
     cat "$scratch/chrome.log" >&2
     exit 1
 fi
